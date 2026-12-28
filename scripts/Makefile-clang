@@ -7,6 +7,7 @@ LDFLAGS=-Wl,--strip-all -Wl,--initial-memory=131072 -Wl,--max-memory=131072 -Wl,
 all : \
 		/app/wasm/adler32.wasm \
 		/app/wasm/argon2.wasm \
+		/app/wasm/argon2-simd.wasm \
 		/app/wasm/bcrypt.wasm \
 		/app/wasm/blake2b.wasm \
 		/app/wasm/blake2s.wasm \
@@ -39,6 +40,11 @@ all : \
 # Targets that need special compile arguments: 
 /app/wasm/argon2.wasm : /app/src/argon2.c
 	clang $(CFLAGS) $(LDFLAGS) -Wl,--max-memory=2147483648 -o $@ $<
+	sha1sum $@
+	stat -c "%n size: %s bytes" $@
+
+/app/wasm/argon2-simd.wasm : /app/src/argon2.c
+	clang $(CFLAGS) -msimd128 $(LDFLAGS) -Wl,--max-memory=2147483648 -o $@ $<
 	sha1sum $@
 	stat -c "%n size: %s bytes" $@
 

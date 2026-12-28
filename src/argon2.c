@@ -114,6 +114,102 @@ uint32_t indexAlpha(
   return rlane * lanes + ri;
 }
 
+#ifdef __wasm_simd128__
+
+#include <wasm_simd128.h>
+
+#define ROTR32(x) wasm_i32x4_shuffle(x, x, 1, 0, 3, 2)
+#define ROTR24(x) wasm_i8x16_shuffle(x, x, 3, 4, 5, 6, 7, 0, 1, 2, 11, 12, 13, 14, 15, 8, 9, 10)
+#define ROTR16(x) wasm_i8x16_shuffle(x, x, 2, 3, 4, 5, 6, 7, 0, 1, 10, 11, 12, 13, 14, 15, 8, 9)
+#define ROTR63(x) wasm_v128_xor(wasm_i64x2_add(x, x), wasm_u64x2_shr(x, 63))
+
+// x = x + y + 2 * lo32(x) * lo32(y), for four pairs of 64-bit words.
+// One shuffle collects the low halves of two vectors, so it serves both products.
+#define MIX(x0, y0, x1, y1)                                              \
+  do {                                                                   \
+    v128_t x = wasm_i32x4_shuffle(x0, x1, 0, 2, 4, 6);                   \
+    v128_t y = wasm_i32x4_shuffle(y0, y1, 0, 2, 4, 6);                   \
+    v128_t p0 = wasm_u64x2_extmul_low_u32x4(x, y);                       \
+    v128_t p1 = wasm_u64x2_extmul_high_u32x4(x, y);                      \
+    x0 = wasm_i64x2_add(wasm_i64x2_add(x0, y0), wasm_i64x2_add(p0, p0)); \
+    x1 = wasm_i64x2_add(wasm_i64x2_add(x1, y1), wasm_i64x2_add(p1, p1)); \
+  } while (0)
+
+#define G4(a0, a1, b0, b1, c0, c1, d0, d1) \
+  do {                                     \
+    MIX(a0, b0, a1, b1);                   \
+    d0 = ROTR32(wasm_v128_xor(d0, a0));    \
+    d1 = ROTR32(wasm_v128_xor(d1, a1));    \
+    MIX(c0, d0, c1, d1);                   \
+    b0 = ROTR24(wasm_v128_xor(b0, c0));    \
+    b1 = ROTR24(wasm_v128_xor(b1, c1));    \
+    MIX(a0, b0, a1, b1);                   \
+    d0 = ROTR16(wasm_v128_xor(d0, a0));    \
+    d1 = ROTR16(wasm_v128_xor(d1, a1));    \
+    MIX(c0, d0, c1, d1);                   \
+    b0 = wasm_v128_xor(b0, c0);            \
+    b1 = wasm_v128_xor(b1, c1);            \
+    b0 = ROTR63(b0);                       \
+    b1 = ROTR63(b1);                       \
+  } while (0)
+
+// The same as P, on 8 vectors which are `step` apart
+static __inline__ void P_simd(v128_t *t, int step) {
+  v128_t a0 = t[0], a1 = t[step], b0 = t[2 * step], b1 = t[3 * step];
+  v128_t c0 = t[4 * step], c1 = t[5 * step], d0 = t[6 * step], d1 = t[7 * step];
+
+  G4(a0, a1, b0, b1, c0, c1, d0, d1);
+
+  // Turn the rows so that the diagonals become columns
+  v128_t e0 = wasm_i64x2_shuffle(b0, b1, 1, 2);
+  v128_t e1 = wasm_i64x2_shuffle(b1, b0, 1, 2);
+  v128_t f0 = wasm_i64x2_shuffle(d1, d0, 1, 2);
+  v128_t f1 = wasm_i64x2_shuffle(d0, d1, 1, 2);
+
+  G4(a0, a1, e0, e1, c1, c0, f0, f1);
+
+  // Turn them back
+  t[0] = a0;
+  t[step] = a1;
+  t[2 * step] = wasm_i64x2_shuffle(e1, e0, 1, 2);
+  t[3 * step] = wasm_i64x2_shuffle(e0, e1, 1, 2);
+  t[4 * step] = c0;
+  t[5 * step] = c1;
+  t[6 * step] = wasm_i64x2_shuffle(f0, f1, 1, 2);
+  t[7 * step] = wasm_i64x2_shuffle(f1, f0, 1, 2);
+}
+
+v128_t t[64];
+
+void block(uint64_t *z, uint64_t *a, uint64_t *b, int32_t xor) {
+  v128_t *vz = (v128_t *)z;
+  v128_t *va = (v128_t *)a;
+  v128_t *vb = (v128_t *)b;
+
+  for (int i = 0; i < 64; i++) {
+    t[i] = wasm_v128_xor(wasm_v128_load(&va[i]), wasm_v128_load(&vb[i]));
+  }
+
+  for (int i = 0; i < 64; i += 8) {
+    P_simd(&t[i], 1);
+  }
+
+  for (int i = 0; i < 8; i++) {
+    P_simd(&t[i], 8);
+  }
+
+  for (int i = 0; i < 64; i++) {
+    v128_t r = wasm_v128_xor(wasm_v128_load(&va[i]), wasm_v128_load(&vb[i]));
+    r = wasm_v128_xor(r, t[i]);
+    if (xor) {
+      r = wasm_v128_xor(r, wasm_v128_load(&vz[i]));
+    }
+    wasm_v128_store(&vz[i], r);
+  }
+}
+
+#else
+
 uint64_t t[128];
 
 void block(uint64_t *z, uint64_t *a, uint64_t *b, int32_t xor) {
@@ -148,6 +244,8 @@ void block(uint64_t *z, uint64_t *a, uint64_t *b, int32_t xor) {
     }
   }
 }
+
+#endif
 
 uint64_t addresses[128];
 uint64_t zero[128];
