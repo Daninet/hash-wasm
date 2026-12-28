@@ -246,6 +246,7 @@ export async function WASMInterface(binary: IEmbeddedWasm, hashLength: number) {
 
 	switch (binary.name) {
 		case "argon2":
+		case "argon2-simd":
 		case "scrypt":
 			canSimplify = () => true;
 			break;

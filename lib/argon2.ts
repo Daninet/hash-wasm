@@ -1,6 +1,8 @@
+import wasmJsonSimd from "../wasm/argon2-simd.wasm.json";
 import wasmJson from "../wasm/argon2.wasm.json";
 import { type IHasher, WASMInterface } from "./WASMInterface";
 import { createBLAKE2b } from "./blake2b";
+import { isSimdSupported } from "./simd";
 import {
 	type IDataType,
 	decodeBase64,
@@ -141,7 +143,7 @@ async function argon2Internal(
 	const secret = getUInt8Buffer(options.secret ?? "");
 
 	const [argon2Interface, blake512] = await Promise.all([
-		WASMInterface(wasmJson, 1024),
+		WASMInterface(isSimdSupported() ? wasmJsonSimd : wasmJson, 1024),
 		createBLAKE2b(512),
 	]);
 
